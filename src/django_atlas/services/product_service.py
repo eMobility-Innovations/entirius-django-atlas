@@ -19,7 +19,7 @@ from django_atlas.services import audit_service
 
 logger = logging.getLogger(__name__)
 
-_EDITABLE_FIELDS = frozenset({"feature_set_idx_override"})
+_EDITABLE_FIELDS = frozenset({"feature_set_idx_override", "sku_override"})
 
 
 def get_sp(pk: int) -> SourceProduct:
@@ -37,8 +37,8 @@ def update_sp(pk: int, *, triggered_by: AbstractBaseUser | None = None, **fields
     update_fields: list[str] = []
     diffs: list[tuple[str, Any, Any]] = []
     for field, value in fields.items():
-        # Empty string for feature_set_idx_override means "clear" (set to None).
-        if field == "feature_set_idx_override":
+        # Empty string for an override means "clear" (set to None).
+        if field in _EDITABLE_FIELDS:
             value = value or None
         prev = getattr(sp, field)
         if prev == value:

@@ -44,6 +44,9 @@ class SourceProductResponse(BaseModel):
     data_hash: str = Field(description="SHA1 of data payload", examples=[""])
     status: str = Field(description="Review status", examples=["new"])
     feature_set_idx_override: str | None = Field(description="Per-SP override of FeatureSet", examples=[None])
+    sku_override: str | None = Field(
+        description="Caller-supplied SKU for the RealProduct a push creates (NULL = generated SKU)", examples=[None]
+    )
     real_product_id: int | None = Field(description="Linked PIM RealProduct PK", examples=[None])
     real_product_sku: str | None = Field(
         default=None, description="Linked PIM RealProduct SKU (resolved from FK; null when not linked)", examples=[None]

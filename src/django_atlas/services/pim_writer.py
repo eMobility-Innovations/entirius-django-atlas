@@ -7,6 +7,7 @@
 Implements stage-4 push end-to-end:
 
 - generate_sku  — deterministic SKU per (source, external_id)
+- resolve_sku_override — validated caller-supplied SKU (SourceProduct.sku_override)
 - resolve_*     — feature_set / language hierarchy
 - apply_*       — attribute / real_product / category mappings
 - init_push_to_channel  — INIT push (per channel)
@@ -137,6 +138,24 @@ def generate_sku(source: Source, external_id: str) -> str:
     digest = hashlib.sha1(external_id.encode("utf-8"), usedforsecurity=False).hexdigest()[:12]
     sku = f"{source.sku_prefix}-{digest}" if source.sku_prefix else digest
     validate_routable_sku(sku)
+    return sku
+
+
+def resolve_sku_override(sp: SourceProduct) -> str:
+    """Validated caller-supplied SKU (`sp.sku_override`) for a RealProduct the push is about to create.
+
+    Raises ValueError (surfaced as 400 by the push view) when the value is blank, is a reserved
+    route word, or already exists in the PIM. There is deliberately no fallback to `generate_sku`:
+    a caller that supplied a SKU must learn it was refused, never get a different one.
+    """
+    from django_pim.models.real_product import RealProduct
+
+    sku = (sp.sku_override or "").strip()
+    if not sku:
+        raise ValueError(f"sku_override of SP {sp.id} is blank — set a SKU or clear it (NULL) to generate one")
+    validate_routable_sku(sku)
+    if RealProduct.objects.filter(sku=sku).exists():
+        raise ValueError(f"sku_override '{sku}' of SP {sp.id} already exists in the PIM — refusing to push")
     return sku
 
 
@@ -838,6 +857,8 @@ def _resolve_push_target(
         return sp.real_product
 
     rp_defaults = _real_product_defaults(sp, profile)
+    if sp.sku_override is not None:
+        return RealProduct.objects.create(sku=resolve_sku_override(sp), **rp_defaults)
     candidate_rp = realproduct_match_service.find_match_by_ean(sp, source)
     if candidate_rp is not None:
         tolerance = realproduct_match_service.physical_tolerance_check(rp_defaults, candidate_rp, source)
@@ -1021,6 +1042,9 @@ def force_repush_to_channel(
     # per-source generated SKU (which would be a second row for the same product).
     if sp.real_product_id is not None:
         real_product = sp.real_product
+    elif sp.sku_override is not None:
+        # Never adopt an existing row by the supplied SKU: init push creates it or refuses.
+        return init_push_to_channel(sp, profile, channel_idx, user, event_sink=event_sink)
     else:
         try:
             real_product = RealProduct.objects.get(sku=generate_sku(source, sp.external_id))
@@ -1153,4 +1177,5 @@ __all__ = [
     "resolve_feature_set",
     "resolve_language",
     "resolve_language_for_channel",
+    "resolve_sku_override",
 ]

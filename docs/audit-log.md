@@ -83,6 +83,7 @@ python manage.py prune_source_change_logs --days 30    # one-off shorter window
 | `categories.{channel_idx}` | force_repush category list rewrite |
 | `pictures.{channel_idx}` | force_repush picture reset marker (count only; async repopulate) |
 | `feature_set_idx_override` | Operator edit on SP |
+| `sku_override` | Operator edit on SP |
 
 ## Performance budget
 

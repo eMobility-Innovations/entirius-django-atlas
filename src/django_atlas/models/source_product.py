@@ -45,6 +45,12 @@ class SourceProduct(BaseModel):
 
     status = models.CharField(max_length=30, choices=ProductStatus.choices, default=ProductStatus.NEW, db_index=True)
     feature_set_idx_override = models.CharField(max_length=64, null=True, blank=True)  # noqa: DJ001 — FK-string
+    sku_override = models.CharField(  # noqa: DJ001 — NULL means "not supplied", distinct from an invalid ""
+        max_length=128,
+        null=True,
+        blank=True,
+        help_text="Optional caller-supplied SKU for the RealProduct a push creates. NULL = generated SKU.",
+    )
 
     real_product = models.ForeignKey(
         "django_pim.RealProduct", on_delete=models.SET_NULL, null=True, blank=True, related_name="source_products"

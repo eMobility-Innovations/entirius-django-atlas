@@ -93,7 +93,9 @@ enrichment proposal, an earlier push) already chose the target, so the generated
 auto-match are both skipped and a `pushed_onto_linked_realproduct` event (`matched_via:
 existing_link`) records why — kept distinct from `auto_linked_to_existing_realproduct` (the EAN
 auto-match below) so a dashboard counting one never double-counts the other. Only an unlinked SP
-walks the legacy path — EAN auto-match first, `generate_sku` + `get_or_create` after.
+walks the legacy path — EAN auto-match first, `generate_sku` + `get_or_create` after — unless the
+caller set `SourceProduct.sku_override`: then the push creates exactly that SKU (`resolve_sku_override`)
+or raises (blank, reserved route word, already in the PIM); no EAN auto-match, no fallback to the hash.
 `force_repush_to_channel` mirrors it; without that, a lookup-linked SP would push onto a freshly
 generated SKU and spawn the duplicate the link exists to prevent.
 

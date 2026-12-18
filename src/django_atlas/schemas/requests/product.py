@@ -9,6 +9,11 @@ class SourceProductPartialUpdateRequest(BaseModel):
     feature_set_idx_override: str | None = Field(
         None, description="Per-SP override of resolved FeatureSet", max_length=64
     )
+    sku_override: str | None = Field(
+        None,
+        description="Caller-supplied SKU for the RealProduct a push creates; empty string clears it (generated SKU)",
+        max_length=128,
+    )
 
 
 class BulkApproveRequest(BaseModel):
