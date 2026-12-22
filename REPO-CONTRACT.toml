@@ -1,0 +1,44 @@
+# THE REPO CONTRACT — fork-only overlay (eMobility-Innovations/entirius-django-atlas).
+#
+# This file exists ONLY in the eMobility fork. It is never part of an upstream PR to
+# entirius/entirius-django-atlas: it declares what OUR gate runner must provide, which is a
+# deployment concern of this org, not of the upstream package.
+
+[repo]
+name         = "entirius-django-atlas"
+what_it_is   = "A reusable Django app (django_atlas) — the Entirius product-catalogue graph: RealProducts, SourceProducts and the links between them."
+what_it_does = """
+Models the catalogue that the EscooterClinic PIM (esc-service-volkanos) is built on:
+source products imported from suppliers and channels, the real products they are matched
+to, and the service functions that create, replace and detach those links. Installed into
+esc-service-volkanos as a package dependency; it runs nowhere on its own.
+
+If it breaks, the PIM cannot match or relink products, so duplicate cleanup and channel
+links (e.g. PET Woo) stall or write the wrong product.
+"""
+owner        = "eMobility-Innovations — EscooterClinic platform (fork of entirius/entirius-django-atlas)"
+status       = "active"   # active | frozen | archived
+
+[rules]
+must = [
+  "replace_sp_link refuses a link row that names a third SourceProduct instead of the old one (tests: replace_sp_link third-SP guard)",
+  "Migrations are complete: makemigrations django_atlas --check --dry-run reports no changes",
+]
+
+[tests]
+command = "uv run --frozen --extra dev --extra test --extra qms pytest -q"
+suite   = "tests/"
+covers  = """
+The django_atlas models and services, including the SourceProduct link replace/detach path
+added for the PET01 duplicate cleanup. Needs a real Postgres (tests/settings.py reads
+DATABASE_URL; the upstream default is the CI service container).
+"""
+coverage_floor = 80
+
+[runner]
+# The gate runner provisions this LOGIN+CREATEDB role (password = its name) from the
+# submitted tree. Point the suite at it with
+#   DATABASE_URL=postgresql://atlas_test:atlas_test@127.0.0.1:5432/atlas_gate
+# exported INSIDE the gate command (the runner does not inherit the caller's env).
+toolchains     = ["python@3.12", "postgres@16"]
+postgres_roles = ["atlas_test"]
