@@ -512,7 +512,8 @@ def replace_sp_link(
 
     Preconditions, all checked before the first write — each raises ValueError: both SPs exist,
     they belong to the SAME source, the old one IS linked, the new one is NOT, and a
-    `SourceProductLink` exists for (the old RealProduct, that source).
+    `SourceProductLink` exists for (the old RealProduct, that source) AND names the old SP's
+    external_id — a row naming a third SP is never silently overwritten.
 
     One transaction: the old SP is detached, the link row's `external_id` is repointed to the new
     SP, the new SP is attached, then an IntegrationEvent (`sp_link_replaced`) and an audit row for
@@ -551,6 +552,11 @@ def replace_sp_link(
             f"SourceProduct {old_sp_pk} is attached to RealProduct '{old_sku}' but no "
             f"SourceProductLink exists for (sku='{old_sku}', source='{source.idx}')"
         ) from exc
+    if link.external_id != old_sp.external_id:
+        raise ValueError(
+            f"SourceProductLink (sku='{old_sku}', source='{source.idx}') names external_id "
+            f"'{link.external_id}', not SourceProduct {old_sp_pk}'s '{old_sp.external_id}' — refusing to overwrite it"
+        )
 
     events = [
         (

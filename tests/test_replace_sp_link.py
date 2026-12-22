@@ -206,6 +206,23 @@ def test_replace_raises_when_no_link_row_exists(admin_user):
     assert new_sp.real_product_id is None
 
 
+def test_replace_refuses_a_link_row_naming_a_third_sp(admin_user):
+    """The (sku, source) row names some other SP — repointing it would erase that SP's hold."""
+    rp, source, old_sp, new_sp, link = _seed()
+    link.external_id = "woo-third"
+    link.save(update_fields=["external_id"])
+
+    with pytest.raises(ValueError, match="refusing to overwrite"):
+        product_link_service.replace_sp_link(old_sp.pk, new_sp.pk, admin_user)
+
+    old_sp.refresh_from_db()
+    new_sp.refresh_from_db()
+    link.refresh_from_db()
+    assert old_sp.real_product_id == rp.pk
+    assert new_sp.real_product_id is None
+    assert link.external_id == "woo-third"
+
+
 # ---------------------------------------------------------------------------
 # Transaction
 # ---------------------------------------------------------------------------
