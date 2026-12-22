@@ -4,7 +4,7 @@ All notable changes to entirius-django-atlas are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.2.0] — 2026-12-22
+## Unreleased
 
 - Added: `product_link_service.replace_sp_link(old_sp_pk, new_sp_pk, user)` — moves a source's hold on a
   RealProduct from one SourceProduct to another without creating a RealProduct. One transaction: the old SP is
