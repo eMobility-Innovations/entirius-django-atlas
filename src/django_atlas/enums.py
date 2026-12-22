@@ -83,6 +83,10 @@ class EventType(models.TextChoices):
     LINKED_VIA_LOOKUP_PROPOSAL = "linked_via_lookup_proposal", "Linked via lookup proposal"
     # operator linked from the CMS "find in PIM" box (services/product_link_service.py)
     LINKED_VIA_LOOKUP_UI = "linked_via_lookup_ui", "Linked via lookup UI"
+    # operator moved a source's hold on a RealProduct from one SP to another (replace_sp_link)
+    SP_LINK_REPLACED = "sp_link_replaced", "SourceProductLink replaced"
+    # plain detach: real_product=None, no RealProduct created (detach_sp_from_realproduct)
+    SP_DETACHED = "sp_detached", "SourceProduct detached from RealProduct"
     # auto-primary selection
     PRIMARY_SOURCE_SWITCHED = "primary_source_switched", "Primary source switched"
     PRIMARY_SOURCE_EMERGENCY_SWITCH = "primary_source_emergency_switch", "Primary source emergency switch"
@@ -204,6 +208,10 @@ class ChangeLogSource(models.TextChoices):
     COST_SKIPPED_RESOLUTION_FAILED = "cost_skipped_resolution_failed", "Cost skipped (resolution failed)"
     # operator force-unlink of an auto-linked SP from its RealProduct.
     MANUAL_UNLINK = "manual_unlink", "Manual unlink from RealProduct"
+    # operator moved a source's hold on a RealProduct to another SP (no RealProduct created).
+    SP_LINK_REPLACED = "sp_link_replaced", "SourceProductLink replaced"
+    # operator detached an SP from its RealProduct without creating a new one.
+    SP_DETACHED = "sp_detached", "SourceProduct detached"
     # operator merge of two RealProducts sharing an EAN.
     MANUAL_MERGE = "manual_merge", "Manual merge by EAN"
     # multi-source physical race detection.

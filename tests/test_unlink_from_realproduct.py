@@ -10,7 +10,7 @@ import pytest
 from django.urls import reverse
 from django_pim.models.real_product import RealProduct
 
-from django_atlas.enums import ChangeLogSource, EventType
+from django_atlas.enums import ChangeLogSource, EventType, SourceKind
 from django_atlas.models import IntegrationEvent, SourceProductChangeLog, SourceProductLink
 from django_atlas.services import product_link_service
 from tests.factories import SourceFactory, SourceProductFactory
@@ -79,6 +79,98 @@ def test_unlink_raises_when_sp_not_linked(admin_user):
     sp = SourceProductFactory(source=source, real_product=None)
     with pytest.raises(ValueError, match="not linked"):
         product_link_service.unlink_sp_from_realproduct(sp.pk, admin_user)
+
+
+# ---------------------------------------------------------------------------
+# Plain detach — the unlink every kind can use (no new RealProduct, no PIM write)
+# ---------------------------------------------------------------------------
+
+
+def test_detach_releases_the_sp_and_creates_no_realproduct(admin_user):
+    rp, sp, source, link = _seed_auto_linked_sp(sku_prefix="ENR")
+    rp_pk = rp.pk
+
+    events: list[dict] = []
+    result = product_link_service.detach_sp_from_realproduct(sp.pk, admin_user, event_sink=events)
+
+    sp.refresh_from_db()
+    assert result == {"real_product_sku": rp.sku, "link_deleted": True}
+    assert sp.real_product_id is None
+    # No fresh RealProduct, no new link: the whole point versus unlink_sp_from_realproduct.
+    assert RealProduct.objects.count() == 1
+    assert RealProduct.objects.filter(pk=rp_pk).exists()
+    assert not SourceProductLink.objects.filter(pk=link.pk).exists()
+
+    assert IntegrationEvent.objects.filter(event_type=EventType.SP_DETACHED.value).count() == 1
+    assert [event["event_type"] for event in events] == [EventType.SP_DETACHED.value]
+    audit = SourceProductChangeLog.objects.filter(source_product=sp, source=ChangeLogSource.SP_DETACHED.value)
+    assert audit.count() == 1
+    assert audit.first().before == {"sku": rp.sku}
+    assert audit.first().after == {"sku": None}
+    # applied_to_pim stays False — nothing was written to PIM.
+    assert audit.first().applied_to_pim is False
+
+
+@pytest.mark.parametrize("kind", [SourceKind.MONITORING.value, SourceKind.ENRICHMENT.value])
+def test_detach_is_allowed_for_non_push_kinds(admin_user, kind):
+    """The undo for a manual link on a source that may never write to PIM."""
+    source = SourceFactory(idx=f"detach-{kind}", kind=kind)
+    rp = RealProduct.objects.create(sku=f"RP-{kind}", weight=Decimal("0.10"))
+    sp = SourceProductFactory(source=source, external_id="DET-1", real_product=rp)
+    SourceProductLink.objects.create(real_product_sku=rp.sku, source=source, external_id=sp.external_id)
+
+    product_link_service.detach_sp_from_realproduct(sp.pk, admin_user)
+
+    sp.refresh_from_db()
+    assert sp.real_product_id is None
+    assert RealProduct.objects.count() == 1
+
+
+def test_detach_keeps_a_link_row_it_does_not_own(admin_user):
+    """The (sku, source) row is unique: when it names another external_id it is not this SP's to drop."""
+    source = SourceFactory(idx="detach-own")
+    rp = RealProduct.objects.create(sku="RP-DET-OWN", weight=Decimal("0.10"))
+    sp = SourceProductFactory(source=source, external_id="DET-2", real_product=rp)
+    link = SourceProductLink.objects.create(
+        real_product_sku=rp.sku, source=source, external_id="someone-else", notes="operator note"
+    )
+
+    result = product_link_service.detach_sp_from_realproduct(sp.pk, admin_user)
+
+    sp.refresh_from_db()
+    link.refresh_from_db()
+    assert result["link_deleted"] is False
+    assert sp.real_product_id is None
+    assert link.external_id == "someone-else"
+    assert link.notes == "operator note"
+
+
+def test_detach_raises_when_sp_missing(admin_user):
+    with pytest.raises(ValueError, match="not found"):
+        product_link_service.detach_sp_from_realproduct(99999, admin_user)
+
+
+def test_detach_raises_when_sp_not_linked(admin_user):
+    source = SourceFactory(idx="detach-none")
+    sp = SourceProductFactory(source=source, external_id="DET-3", real_product=None)
+    with pytest.raises(ValueError, match="not linked"):
+        product_link_service.detach_sp_from_realproduct(sp.pk, admin_user)
+
+
+def test_detach_rolls_back_when_the_event_write_fails(admin_user, monkeypatch):
+    def boom(**kwargs):
+        raise ConnectionError("event log unreachable")
+
+    monkeypatch.setattr("django_atlas.services.event_service.record", boom)
+    rp, sp, source, link = _seed_auto_linked_sp(sku_prefix="ENR")
+
+    with pytest.raises(ConnectionError, match="event log unreachable"):
+        product_link_service.detach_sp_from_realproduct(sp.pk, admin_user)
+
+    sp.refresh_from_db()
+    assert sp.real_product_id == rp.pk
+    assert SourceProductLink.objects.filter(pk=link.pk).exists()
+    assert not SourceProductChangeLog.objects.filter(source=ChangeLogSource.SP_DETACHED.value).exists()
 
 
 # ---------------------------------------------------------------------------

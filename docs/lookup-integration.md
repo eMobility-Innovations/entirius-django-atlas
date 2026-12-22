@@ -54,6 +54,38 @@ single-item test helper) do not enqueue at all — narrower, signal-free paths o
 scope; a future consumer of either should wire them through `_enqueue_lookup_refresh` too before
 relying on lookup freshness there.
 
+# Getting a source product on — and off — a RealProduct
+
+Four service paths in `services/product_link_service.py`, and the difference between them is what they
+write to PIM:
+
+| Path | Writes a RealProduct? | Kinds allowed | Effect |
+|---|---|---|---|
+| `link_sp_to_realproduct(sp_pk, sku, user)` | no | every kind | attaches an unlinked SP to an EXISTING RealProduct (`linked_via_lookup_ui` event + a dedup verdict in django-lookup) |
+| `replace_sp_link(old_sp_pk, new_sp_pk, user)` | no | every kind | one SP out, another in on the SAME RealProduct; the `SourceProductLink`'s `external_id` is repointed (`sp_link_replaced` on both SPs) |
+| `detach_sp_from_realproduct(sp_pk, user)` | no | every kind | plain detach, `real_product = None` (`sp_detached`); the undo for a manual link |
+| `unlink_sp_from_realproduct(sp_pk, user)` | **yes** | procurement only | moves the SP onto a FRESH per-source-prefixed RealProduct and re-links it `is_primary=True` (`manual_unlink_from_realproduct`) |
+
+`kind_guard` gates the last one and only it: creating a RealProduct is a PIM write. The other three touch
+no PIM row, so a monitoring/enrichment source (pet-woo is enrichment) can be moved on and off a RealProduct
+through them — before `replace_sp_link`/`detach_sp_from_realproduct` existed it had no supported way off
+one at all.
+
+Two invariants the paths enforce:
+
+- **A `(real_product_sku, source)` link row names exactly one SP.** The row is unique
+  (`uq_sourceproductlink_sku_source`), so `_attach_sp` refuses to reuse one whose `external_id` belongs to
+  another SP that is *still linked to that RealProduct* — the old `get_or_create` silently double-held: two
+  SPs on one RealProduct, the row pointing at the wrong one. A row whose holder is gone (unlinked, or on a
+  different RealProduct) is still reused. `detach_sp_from_realproduct` applies the same rule in reverse and
+  deletes the row only when it names the SP being detached (`link_deleted` in its result says which).
+- **The attach and `SourceProduct.real_product` move together.** Only `real_product` takes the SP out of the
+  lookup candidate pool, so a path that set one without the other would leave the row proposable.
+
+Every path saves `SourceProduct` row-at-a-time, which fires the `post_save` spec above — django-lookup
+rebuilds or deletes the fingerprint row for a detached SP and drops the one that got attached. Bulk paths
+(full sync) are not covered by that and use `_enqueue_lookup_refresh` instead.
+
 # Enrichment adapter (duplicate_in_pim)
 
 `services/enrichment_adapter.py` is atlas's write boundary for the **django-enrichment** bus, loaded
