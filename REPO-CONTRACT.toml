@@ -1,0 +1,37 @@
+# THE REPO CONTRACT — what this repo is, what it does, and what proves it.
+
+[repo]
+name         = "entirius-django-atlas"
+what_it_is   = "A reusable Django app (package entirius-django-atlas, app django_atlas) that brings external product data into Entirius."
+what_it_does = """
+Imports supplier, competitor-price and enrichment feeds on a schedule, maps their fields, runs
+the review workflow and pushes approved supplier products to the catalogue. When it breaks,
+cost and quantity of supplier products stop being refreshed. It runs only inside the services
+that install it, so a vulnerable dependency locked here reaches every one of them.
+"""
+owner        = "eMobility-Innovations infrastructure — operator patryk"
+status       = "active"
+
+[rules]
+must = [
+  "The suite runs against Postgres, never SQLite (tests/settings.py reads DATABASE_URL; verify.sh points it at the runner's Postgres)",
+  "Each verify.sh run uses its own uniquely-named database, so concurrent runs on one runner never share data",
+  "uv.lock is committed and verify.sh syncs it --frozen, so the gate tests exactly the locked dependency set",
+  "django-lookup stays absent from the gate's environment: the suite covers the lookup-less configuration",
+  "Every admin route carries an access_area (tests/test_access_ownership.py)",
+]
+
+[tests]
+command = "./verify.sh"
+suite   = "tests"
+covers  = """
+Ruff checks lint and formatting, and insert-license validates license headers.
+The pytest-django suite under tests/ exercises feeds, imports, mapping, matching, review, the
+push to the catalogue, the audit log and the admin API against a real Postgres.
+"""
+coverage_floor = 80
+
+[runner]
+# The suite needs a Postgres SERVER: pytest-django creates the test database first.
+toolchains     = ["python@3.12", "postgres@16"]
+postgres_roles = ["entirius_atlas_test"]
