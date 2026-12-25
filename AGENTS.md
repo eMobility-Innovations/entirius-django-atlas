@@ -10,7 +10,7 @@ procurement, monitoring and enrichment sources, discriminated by `Source.kind`.
 | `make install` | sync dependencies (uv, incl. extras) |
 | `make check` | lint + format-check (ruff) |
 | `make fix` | auto-fix lint + format |
-| `make test` | test suite (pytest + pytest-django; postgres via `DATABASE_URL`) |
+| `make test` | `./verify.sh` on the gate runner: ruff, licence headers, pytest on PostgreSQL |
 
 ## Conventions
 

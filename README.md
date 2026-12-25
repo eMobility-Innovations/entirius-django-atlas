@@ -86,7 +86,7 @@ This module runs inside the Entirius backend service (Volkanos) and feeds the pr
 ```shell
 make install     # sync dependencies (uv, incl. extras)
 make check       # lint + format check (ruff)
-make test        # test suite (pytest + pytest-django, needs PostgreSQL via DATABASE_URL)
+make test        # ./verify.sh on the gate runner: ruff, licence headers, pytest on PostgreSQL
 ```
 
 Development and agent instructions: https://github.com/entirius/entirius-django-atlas/blob/develop/AGENTS.md

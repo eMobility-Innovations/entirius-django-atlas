@@ -6,5 +6,5 @@ INSTALLED_APPS in tests: `django_regional`, `django_pim`, `django_atlas` — NOT
 `ATLAS_BLOCK_PRIVATE_HOSTS = False` in test settings — security tests opt back in via monkeypatch.
 
 ```bash
-make test    # pytest + pytest-django; PostgreSQL via DATABASE_URL
+make test    # ./verify.sh on the gate runner: ruff, licence headers, pytest on PostgreSQL
 ```
