@@ -221,7 +221,9 @@ def link_sp_to_realproduct(
     failure therefore rolls the link back too, instead of leaving the operator a link that "succeeded"
     behind a 500 whose retry then fails with "already linked".
 
-    Raises ValueError when the SP or the SKU does not exist, or when the SP is already linked.
+    Raises ValueError when the SP or the SKU does not exist, when the SP is already linked, or when
+    another SP of the same source still holds this RealProduct through the (sku, source) link row
+    (see `_assert_link_row_is_free` — `replace_sp_link` is the supported way to move such a hold).
     """
     from django_pim.models.real_product import RealProduct
 
@@ -243,6 +245,58 @@ def link_sp_to_realproduct(
     return {"real_product_sku": real_product.sku, "link_pk": link.pk}
 
 
+def _get_sp(pk: int) -> "SourceProduct":
+    from django_atlas.models import SourceProduct
+
+    try:
+        return SourceProduct.objects.select_related("source", "real_product").get(pk=pk)
+    except SourceProduct.DoesNotExist as exc:
+        raise ValueError(f"SourceProduct with pk={pk} not found") from exc
+
+
+def _assert_link_row_is_free(real_product_sku: str, source: Source, sp: "SourceProduct") -> None:
+    """Refuse to hand a second SourceProduct the (sku, source) link row another SP still holds.
+
+    `uq_sourceproductlink_sku_source` makes the row unique per (sku, source), so the `get_or_create`
+    in `_attach_sp` silently REUSED the holder's row: both SPs ended up on the RealProduct while the
+    row kept naming the OTHER SP's external_id — the link pointed at a product that is not the one
+    attached, and every reader of `external_id` (cost subscriber, push, dashboards) was misled.
+
+    The claim is about THIS RealProduct only. A row whose holder is gone — unlinked, or sitting on a
+    different RealProduct — carries no claim and is still reused, which is what a corrected manual
+    link needs. `replace_sp_link` is the supported way to move a hold that IS taken.
+    """
+    from django_atlas.models import SourceProduct
+
+    row = SourceProductLink.objects.filter(real_product_sku=real_product_sku, source=source).first()
+    if row is None or not row.external_id or row.external_id == sp.external_id:
+        return
+    holder = (
+        SourceProduct.objects.filter(source=source, external_id=row.external_id, real_product__sku=real_product_sku)
+        .exclude(pk=sp.pk)
+        .first()
+    )
+    if holder is not None:
+        raise ValueError(
+            f"SourceProductLink for sku='{real_product_sku}' source='{source.idx}' already names "
+            f"SourceProduct {holder.pk} ('{holder.external_id}'), which is still linked to that "
+            f"RealProduct — move the hold with replace_sp_link or unlink it first"
+        )
+
+
+def _delete_link_if_it_names(sp: "SourceProduct", real_product_sku: str, source: Source) -> bool:
+    """Drop the (sku, source) link row only when it names THIS SP; True when it was deleted.
+
+    The row is unique per (sku, source) and may belong to somebody else — a replaced hold, or a
+    manual link created with another external_id. Deleting it would take that SP's link with it.
+    """
+    row = SourceProductLink.objects.filter(real_product_sku=real_product_sku, source=source).first()
+    if row is None or row.external_id != sp.external_id:
+        return False
+    row.delete()
+    return True
+
+
 def _attach_sp(
     sp: "SourceProduct",
     real_product: "RealProduct",
@@ -262,6 +316,7 @@ def _attach_sp(
         "real_product_sku": real_product.sku,
     }
     with transaction.atomic():
+        _assert_link_row_is_free(real_product.sku, sp.source, sp)
         link, _ = SourceProductLink.objects.get_or_create(
             real_product_sku=real_product.sku, source=sp.source, defaults={"external_id": sp.external_id}
         )
@@ -438,3 +493,226 @@ def unlink_sp_from_realproduct(
         )
 
     return {"previous_real_product_sku": old_sku, "new_real_product_sku": new_sku, "new_link_pk": new_link.pk}
+
+
+def replace_sp_link(
+    old_sp_pk: int,
+    new_sp_pk: int,
+    user: AbstractBaseUser | None,
+    *,
+    event_sink: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Move a source's hold on a RealProduct from one SourceProduct to another — no new RealProduct.
+
+    WHY: `unlink_sp_from_realproduct` creates a FRESH RealProduct and is kind-gated for exactly that
+    reason, so a monitoring/enrichment SP (pet-woo is enrichment) linked onto an existing
+    RealProduct had no supported way off it. This writes no PIM row at all: the RealProduct keeps
+    its SKU, its EAN and every other source's `SourceProductLink`, so no `kind_guard` gate applies
+    and every `Source.kind` may use it.
+
+    Preconditions, all checked before the first write — each raises ValueError: both SPs exist,
+    they belong to the SAME source, the old one IS linked, the new one is NOT, and a
+    `SourceProductLink` exists for (the old RealProduct, that source) AND names the old SP's
+    external_id — a row naming a third SP is never silently overwritten.
+
+    One transaction: the old SP is detached, the link row's `external_id` is repointed to the new
+    SP, the new SP is attached, then an IntegrationEvent (`sp_link_replaced`) and an audit row for
+    EACH of the two SPs — the change log is per SourceProduct and a replacement changes both of
+    their histories. Anything failing inside rolls all of it back, so the row can never end up
+    naming an SP that is no longer attached.
+
+    Returns {"real_product_sku", "link_pk", "old_source_product_id", "new_source_product_id"}.
+    """
+    from django_atlas.enums import ChangeLogSource, EventSeverity, EventType
+    from django_atlas.services import audit_service, event_service
+
+    old_sp = _get_sp(old_sp_pk)
+    new_sp = _get_sp(new_sp_pk)
+    if old_sp.pk == new_sp.pk:
+        raise ValueError(f"SourceProduct {old_sp_pk} cannot replace its own link")
+    if old_sp.source_id != new_sp.source_id:
+        raise ValueError(
+            f"SourceProduct {old_sp_pk} (source '{old_sp.source.idx}') and SourceProduct {new_sp_pk} "
+            f"(source '{new_sp.source.idx}') must belong to the same source"
+        )
+    if old_sp.real_product_id is None:
+        raise ValueError(f"SourceProduct {old_sp_pk} is not linked to any RealProduct")
+    if new_sp.real_product_id is not None:
+        raise ValueError(
+            f"SourceProduct {new_sp_pk} is already linked to RealProduct '{new_sp.real_product.sku}' — unlink it first"
+        )
+
+    real_product = old_sp.real_product
+    old_sku = real_product.sku
+    source = old_sp.source
+    try:
+        link = SourceProductLink.objects.get(real_product_sku=old_sku, source=source)
+    except SourceProductLink.DoesNotExist as exc:
+        raise ValueError(
+            f"SourceProduct {old_sp_pk} is attached to RealProduct '{old_sku}' but no "
+            f"SourceProductLink exists for (sku='{old_sku}', source='{source.idx}')"
+        ) from exc
+    if link.external_id != old_sp.external_id:
+        raise ValueError(
+            f"SourceProductLink (sku='{old_sku}', source='{source.idx}') names external_id "
+            f"'{link.external_id}', not SourceProduct {old_sp_pk}'s '{old_sp.external_id}' — refusing to overwrite it"
+        )
+
+    events = [
+        (
+            old_sp,
+            f"SP {old_sp.id} released RealProduct '{old_sku}' to SP {new_sp.id} "
+            f"(external_id '{old_sp.external_id}' -> '{new_sp.external_id}').",
+            {
+                "source_product_id": old_sp.id,
+                "source_idx": source.idx,
+                "real_product_sku": old_sku,
+                "replaced_by": new_sp.pk,
+                "released_external_id": old_sp.external_id,
+                "attached_external_id": new_sp.external_id,
+            },
+        ),
+        (
+            new_sp,
+            f"SP {new_sp.id} took over RealProduct '{old_sku}' from SP {old_sp.id} "
+            f"(external_id '{old_sp.external_id}' -> '{new_sp.external_id}').",
+            {
+                "source_product_id": new_sp.id,
+                "source_idx": source.idx,
+                "real_product_sku": old_sku,
+                "replaces": old_sp.pk,
+                "released_external_id": old_sp.external_id,
+                "attached_external_id": new_sp.external_id,
+            },
+        ),
+    ]
+
+    with transaction.atomic():
+        old_sp.real_product = None
+        old_sp.save(update_fields=["real_product", "modified_at"])
+        link.external_id = new_sp.external_id
+        link.save(update_fields=["external_id", "modified_at"])
+        new_sp.real_product = real_product
+        new_sp.save(update_fields=["real_product", "modified_at"])
+        for sp, message, details in events:
+            event_service.record(
+                event_type=EventType.SP_LINK_REPLACED.value,
+                severity=EventSeverity.INFO.value,
+                source=source,
+                source_product=sp,
+                message=message,
+                details=details,
+            )
+        audit_service.log_change(
+            source_product=old_sp,
+            source=ChangeLogSource.SP_LINK_REPLACED.value,
+            field_path="real_product.replace_link",
+            before={"sku": old_sku, "external_id": old_sp.external_id},
+            after={"sku": None, "external_id": old_sp.external_id, "replaced_by": new_sp.pk},
+            triggered_by=user,
+            applied_to_pim=False,
+            real_product_sku=old_sku,
+        )
+        audit_service.log_change(
+            source_product=new_sp,
+            source=ChangeLogSource.SP_LINK_REPLACED.value,
+            field_path="real_product.replace_link",
+            before={"sku": None, "external_id": new_sp.external_id},
+            after={"sku": old_sku, "external_id": new_sp.external_id, "replaces": old_sp.pk},
+            triggered_by=user,
+            applied_to_pim=False,
+            real_product_sku=old_sku,
+        )
+
+    if event_sink is not None:
+        event_sink.extend(
+            {
+                "event_type": EventType.SP_LINK_REPLACED.value,
+                "severity": EventSeverity.INFO.value,
+                "message": message,
+                "details": details,
+            }
+            for _sp, message, details in events
+        )
+
+    return {
+        "real_product_sku": old_sku,
+        "link_pk": link.pk,
+        "old_source_product_id": old_sp.pk,
+        "new_source_product_id": new_sp.pk,
+    }
+
+
+def detach_sp_from_realproduct(
+    sp_pk: int, user: AbstractBaseUser | None, *, event_sink: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
+    """Plain detach: `real_product = None`, no RealProduct created — the unlink every kind can use.
+
+    `unlink_sp_from_realproduct` moves a procurement SP onto a FRESH RealProduct and is kind-gated
+    for that reason, which left monitoring/enrichment sources with no way off a RealProduct at all.
+    This writes nothing to PIM — the RealProduct is left exactly as it was, for this source and for
+    every other — so no `kind_guard` gate applies and it doubles as the undo for a manual link.
+
+    The `SourceProductLink` for (sku, source) is deleted ONLY when its `external_id` is this SP's
+    (`_delete_link_if_it_names`): the row is unique per (sku, source) and may name another SP, and
+    dropping it would take that SP's link with it. `link_deleted` says which happened.
+
+    Side effects, all inside one transaction: IntegrationEvent `sp_detached` (also appended to
+    `event_sink`) and an audit row `sp_detached` with applied_to_pim=False. Raises ValueError when
+    the SP is missing or is not linked.
+
+    Returns {"real_product_sku", "link_deleted"}.
+    """
+    from django_atlas.enums import ChangeLogSource, EventSeverity, EventType
+    from django_atlas.services import audit_service, event_service
+
+    sp = _get_sp(sp_pk)
+    if sp.real_product_id is None:
+        raise ValueError(f"SourceProduct {sp_pk} is not linked to any RealProduct")
+
+    real_product = sp.real_product
+    old_sku = real_product.sku
+    source = sp.source
+
+    with transaction.atomic():
+        sp.real_product = None
+        sp.save(update_fields=["real_product", "modified_at"])
+        link_deleted = _delete_link_if_it_names(sp, old_sku, source)
+        message = f"SP {sp.id} detached from RealProduct '{old_sku}' — no RealProduct was created."
+        details = {
+            "source_product_id": sp.id,
+            "source_idx": source.idx,
+            "real_product_sku": old_sku,
+            "external_id": sp.external_id,
+            "link_deleted": link_deleted,
+        }
+        event_service.record(
+            event_type=EventType.SP_DETACHED.value,
+            severity=EventSeverity.INFO.value,
+            source=source,
+            source_product=sp,
+            message=message,
+            details=details,
+        )
+        audit_service.log_change(
+            source_product=sp,
+            source=ChangeLogSource.SP_DETACHED.value,
+            field_path="real_product.detach",
+            before={"sku": old_sku},
+            after={"sku": None},
+            triggered_by=user,
+            applied_to_pim=False,
+            real_product_sku=old_sku,
+        )
+
+    if event_sink is not None:
+        event_sink.append(
+            {
+                "event_type": EventType.SP_DETACHED.value,
+                "severity": EventSeverity.INFO.value,
+                "message": message,
+                "details": details,
+            }
+        )
+
+    return {"real_product_sku": old_sku, "link_deleted": link_deleted}

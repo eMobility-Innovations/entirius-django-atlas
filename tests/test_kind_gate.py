@@ -228,6 +228,37 @@ def test_unlink_blocked_for_monitoring(monitoring_source, monitoring_sp):
         product_link_service.unlink_sp_from_realproduct(monitoring_sp.pk, None)
 
 
+@pytest.fixture
+def enrichment_source(db):
+    return SourceFactory(idx="enrich-1", kind=SourceKind.ENRICHMENT.value)
+
+
+def test_unlink_blocked_for_enrichment(enrichment_source):
+    """Unchanged: it creates a fresh RealProduct, which an enrichment source may not do."""
+    rp = RealProduct.objects.create(sku="RP-EXIST-8", weight=Decimal("0.10"))
+    sp = SourceProductFactory(source=enrichment_source, external_id="ENR-001", real_product=rp)
+    with pytest.raises(ValueError, match="enrichment"):
+        product_link_service.unlink_sp_from_realproduct(sp.pk, None)
+
+
+def test_replace_and_detach_are_the_enrichment_unlink(enrichment_source):
+    """Neither writes a PIM row, so the kind gate does not apply — this is the only supported
+    way off a RealProduct for an enrichment SP (pet-woo), and the undo for a manual link."""
+    rp = RealProduct.objects.create(sku="RP-EXIST-9", weight=Decimal("0.10"))
+    old_sp = SourceProductFactory(source=enrichment_source, external_id="ENR-002", real_product=rp)
+    SourceProductLink.objects.create(real_product_sku=rp.sku, source=enrichment_source, external_id=old_sp.external_id)
+    new_sp = SourceProductFactory(source=enrichment_source, external_id="ENR-003", real_product=None)
+
+    product_link_service.replace_sp_link(old_sp.pk, new_sp.pk, None)
+    new_sp.refresh_from_db()
+    assert new_sp.real_product_id == rp.pk
+
+    product_link_service.detach_sp_from_realproduct(new_sp.pk, None)
+    new_sp.refresh_from_db()
+    assert new_sp.real_product_id is None
+    assert RealProduct.objects.count() == 1
+
+
 # ---------------------------------------------------------------------------
 # Row exposure for CMS
 # ---------------------------------------------------------------------------

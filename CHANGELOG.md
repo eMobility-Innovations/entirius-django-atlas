@@ -4,6 +4,30 @@ All notable changes to entirius-django-atlas are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] — 2026-12-22
+
+- Added: `product_link_service.replace_sp_link(old_sp_pk, new_sp_pk, user)` — moves a source's hold on a
+  RealProduct from one SourceProduct to another without creating a RealProduct. One transaction: the old SP is
+  detached, the `SourceProductLink`'s `external_id` is repointed to the new SP, the new SP is attached, and
+  both SPs get a `sp_link_replaced` IntegrationEvent plus a change-log row. It writes no PIM row, so the
+  `kind_guard` gate does not apply and every `Source.kind` may use it — this is the unlink an
+  enrichment/monitoring SP was missing (`unlink_sp_from_realproduct` creates a fresh RealProduct and stays
+  procurement-only). Preconditions (same source, old linked, new unlinked, link row present) raise
+  `ValueError` before the first write.
+- Added: `product_link_service.detach_sp_from_realproduct(sp_pk, user)` — a plain detach
+  (`real_product = None`, no RealProduct created, `sp_detached` event + change-log row, `applied_to_pim=False`).
+  Allowed for every kind, and the undo for a manual link on monitoring/enrichment sources. The
+  `SourceProductLink` is deleted only when its `external_id` is this SP's; a row naming another SP is left
+  alone and the result reports `link_deleted: false`.
+- Changed: `link_sp_to_realproduct` now raises `ValueError` instead of silently double-holding. The
+  `(real_product_sku, source)` link row is unique, so `get_or_create` reused the holder's row when a second
+  SP of the same source was linked to the same RealProduct: both SPs ended up on it while the row kept naming
+  the OTHER SP's `external_id`. The attach now refuses while another SP of that source is still linked to
+  that RealProduct through the row; a row whose holder is gone (unlinked, or on a different RealProduct) is
+  still reused as before.
+- Migration `0008` (choices only: `integrationevent.event_type`, `sourceproductchangelog.source`). No schema
+  change, no data change.
+
 ## 2.1.1 — 2026-11-29
 
 - Changed: a retention of 0 days keeps everything. `prune_older_than` of the observation, integration event, change log and

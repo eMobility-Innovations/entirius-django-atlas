@@ -104,6 +104,45 @@ def test_link_reuses_an_existing_link_for_the_same_sku_and_source(admin_user, re
     assert SourceProductLink.objects.count() == 1
 
 
+def test_link_refuses_a_second_sp_on_a_realproduct_another_sp_still_holds(
+    admin_user, real_product, source_product, verdicts
+):
+    """The (sku, source) row is UNIQUE: `get_or_create` reused it for a second SP and left it naming
+    the OTHER SP's external_id — two SPs on one RealProduct, the link pointing at the wrong one."""
+    holder = SourceProductFactory(source=source_product.source, external_id="holder-1", real_product=real_product)
+    row = SourceProductLink.objects.create(
+        real_product_sku=real_product.sku, source=source_product.source, external_id=holder.external_id
+    )
+
+    with pytest.raises(ValueError, match="already names"):
+        product_link_service.link_sp_to_realproduct(source_product.pk, real_product.sku, admin_user)
+
+    source_product.refresh_from_db()
+    row.refresh_from_db()
+    assert source_product.real_product_id is None
+    assert row.external_id == "holder-1"
+    assert SourceProductLink.objects.count() == 1
+
+
+def test_link_still_reuses_a_row_whose_holder_sits_on_another_realproduct(
+    admin_user, real_product, source_product, verdicts
+):
+    """The guard is about a hold on THIS RealProduct, not about the external_id being taken."""
+    other_rp = RealProduct.objects.create(sku="AC-other-01", weight=Decimal("0.150"))
+    holder = SourceProductFactory(source=source_product.source, external_id="holder-2")
+    holder.real_product = other_rp
+    holder.save(update_fields=["real_product"])
+    row = SourceProductLink.objects.create(
+        real_product_sku=real_product.sku, source=source_product.source, external_id=holder.external_id
+    )
+
+    result = product_link_service.link_sp_to_realproduct(source_product.pk, real_product.sku, admin_user)
+
+    assert result["link_pk"] == row.pk
+    source_product.refresh_from_db()
+    assert source_product.real_product_id == real_product.id
+
+
 def test_link_allowed_for_a_monitoring_source(admin_user, real_product, verdicts):
     """No PIM row is created, so linking to an EXISTING RealProduct is not a push."""
     source = SourceFactory(idx="watcher", kind=SourceKind.MONITORING.value)
