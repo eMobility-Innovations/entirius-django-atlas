@@ -18,7 +18,6 @@ must = [
   "Each verify.sh run uses its own uniquely-named database, so concurrent runs on one runner never share data",
   "uv.lock is committed and verify.sh syncs it --frozen, so the gate tests exactly the locked dependency set",
   "django-lookup stays absent from the gate's environment: the suite covers the lookup-less configuration",
-  "Every admin route carries an access_area (tests/test_access_ownership.py)",
 ]
 
 [tests]
@@ -28,6 +27,9 @@ covers  = """
 Ruff checks lint and formatting, and insert-license validates license headers.
 The pytest-django suite under tests/ exercises feeds, imports, mapping, matching, review, the
 push to the catalogue, the audit log and the admin API against a real Postgres.
+Not proven here: that every admin route carries an access_area. tests/test_access_ownership.py
+needs django_access, which uv.lock does not hold, so this gate skips it.
+Coverage is not measured by this gate.
 """
 coverage_floor = 80
 
