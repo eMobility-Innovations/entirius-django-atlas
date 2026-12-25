@@ -12,5 +12,5 @@ check:  ## Lint + format-check (ruff) + canonical .gitleaks.toml
 fix:  ## Auto-fix lint + format
 	uv run ruff check --fix .
 	uv run ruff format .
-test:  ## Test suite (pytest)
-	uv run pytest -x -q
+test:  ## Repository checks + test suite, on the gate runner (falls back to local)
+	claude-gate-run -- ./verify.sh
