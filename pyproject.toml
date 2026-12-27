@@ -93,3 +93,8 @@ pythonpath = ["."]
 
 [tool.deptry]
 pep621_dev_dependency_groups = ["dev", "test"]
+
+[tool.uv]
+# soupsieve below 4 is vulnerable and 4.x needs Python 3.11.5, so the lock leaves out 3.11.0 to 3.11.4.
+# This limits uv.lock only; requires-python of the published package stays as it is.
+environments = ["python_full_version >= '3.11.5'"]
