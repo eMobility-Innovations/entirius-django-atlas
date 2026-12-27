@@ -43,7 +43,7 @@ After the decision the standard pipeline continues unchanged: `Product.get_or_cr
 attribute / category mappings, `_persist_sp_after_push`, `_write_qms_cost_link`,
 `_emit_pushed_signal`, audit baseline. The only call site that changed downstream
 is `_write_qms_cost_link` — it now passes `set_primary_if_first=True` to
-`product_link_service.upsert_for_push` so the first link for a SKU becomes the
+`product_link_service.upsert_for_push` so the first procurement link for a SKU becomes the
 primary one.
 
 ## Tolerance check
@@ -148,8 +148,10 @@ Operator decides per group:
 
 `product_link_service.upsert_for_push(sku, source, external_id, set_primary_if_first=True)`
 sets `is_primary=True` when (and only when) the link is freshly created AND no
-other link exists for this SKU. The operator-flags contract is preserved on UPDATE — we never overwrite
-operator state. The flip on CREATE was necessary so the cost subscriber
+other procurement link exists for this SKU. Links of `monitoring` / `enrichment` sources
+(`Source.kind` in `kind_guard.PUSH_BLOCKED_KINDS`) are ignored because they can never be
+primary; one that already holds the flag still blocks, since a SKU has at most one primary.
+The operator-flags contract is preserved on UPDATE — we never overwrite operator state. The flip on CREATE was necessary so the cost subscriber
 stops ignoring single-source links that previously defaulted to `is_primary=False`.
 
 Auto-linked SPs (second source on an existing RP) get `is_primary=False` at

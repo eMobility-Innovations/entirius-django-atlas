@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from django.contrib.auth.models import AbstractBaseUser
 from django.db import transaction
-from django.db.models import QuerySet
+from django.db.models import Q, QuerySet
 
 from django_atlas.models import Source, SourceProductLink
 
@@ -137,6 +137,21 @@ def delete_link(pk: int) -> None:
     SourceProductLink.objects.filter(pk=pk).delete()
 
 
+def _primary_slot_is_open(link: SourceProductLink) -> bool:
+    """True when `link` may take the primary flag as the first link able to hold it for its SKU.
+
+    Links of push-blocked kinds are ignored: they can never be selected as primary. One that
+    already IS primary (its source was re-kinded later) still counts, because it holds the
+    one-primary-per-sku slot and the DB constraint would reject a second one.
+    """
+    from django_atlas.services import kind_guard
+
+    if kind_guard.is_push_blocked(link.source):
+        return False
+    others = SourceProductLink.objects.filter(real_product_sku=link.real_product_sku).exclude(pk=link.pk)
+    return not others.filter(Q(is_primary=True) | ~Q(source__kind__in=kind_guard.PUSH_BLOCKED_KINDS)).exists()
+
+
 def upsert_for_push(
     real_product_sku: str, source: Source, external_id: str | None = None, *, set_primary_if_first: bool = False
 ) -> SourceProductLink:
@@ -147,9 +162,10 @@ def upsert_for_push(
     not erase operator state.
 
     `set_primary_if_first` — when True AND the link was just created AND no
-    other link exists for this SKU, set is_primary=True. That contract is preserved because we
+    other procurement link exists for this SKU, set is_primary=True (monitoring/enrichment
+    links are ignored, see `_primary_slot_is_open`). That contract is preserved because we
     only touch is_primary at creation time (nothing to overwrite) and only when this
-    is the only link for the SKU. Subsequent re-imports never re-flag because the link
+    is the only procurement link for the SKU. Subsequent re-imports never re-flag because the link
     already exists. The legacy single-source flow finally gets a primary link by
     default — required so the cost subscriber stops ignoring it.
     """
@@ -157,16 +173,9 @@ def upsert_for_push(
     link, created = SourceProductLink.objects.update_or_create(
         real_product_sku=real_product_sku, source=source, defaults=defaults
     )
-    if created and set_primary_if_first:
-        other_links_exist = (
-            SourceProductLink.objects.filter(real_product_sku=real_product_sku).exclude(pk=link.pk).exists()
-        )
-        if not other_links_exist:
-            from django_atlas.services import kind_guard
-
-            if not kind_guard.is_push_blocked(source):
-                link.is_primary = True
-                link.save(update_fields=["is_primary", "modified_at"])
+    if created and set_primary_if_first and _primary_slot_is_open(link):
+        link.is_primary = True
+        link.save(update_fields=["is_primary", "modified_at"])
     return link
 
 

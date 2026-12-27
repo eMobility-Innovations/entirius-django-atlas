@@ -4,6 +4,13 @@ All notable changes to entirius-django-atlas are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+- Fixed: `product_link_service.upsert_for_push(..., set_primary_if_first=True)` ignores links of `monitoring` and
+  `enrichment` sources when it decides whether the new link is the first for its SKU. Such a link can never be primary,
+  yet its presence left the first procurement link non-primary, so its cost could be ignored. SKUs with only
+  procurement links, and calls without `set_primary_if_first`, behave as before.
+
 ## [2.2.0] — 2026-12-22
 
 - Added: `product_link_service.replace_sp_link(old_sp_pk, new_sp_pk, user)` — moves a source's hold on a

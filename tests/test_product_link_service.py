@@ -5,6 +5,7 @@
 import pytest
 from django.db import IntegrityError, transaction
 
+from django_atlas.enums import SourceKind
 from django_atlas.models import SourceProductLink
 from django_atlas.services import product_link_service
 from tests.factories import SourceFactory
@@ -118,6 +119,57 @@ def test_upsert_for_push_updates_existing_external_id_only():
     assert link.is_primary is True
     assert link.notes == "operator note"
     assert link.is_active is True
+
+
+@pytest.mark.parametrize("kind", [SourceKind.ENRICHMENT.value, SourceKind.MONITORING.value])
+def test_upsert_for_push_first_procurement_link_is_primary_despite_observer_link(kind):
+    """An observer source can never be primary, so its link must not cost the first supplier the flag."""
+    observer = product_link_service.upsert_for_push("obs-sku", SourceFactory(kind=kind), set_primary_if_first=True)
+
+    link = product_link_service.upsert_for_push("obs-sku", SourceFactory(), set_primary_if_first=True)
+
+    link.refresh_from_db()
+    observer.refresh_from_db()
+    assert link.is_primary is True
+    assert observer.is_primary is False
+
+
+@pytest.mark.parametrize("with_observer", [False, True])
+def test_upsert_for_push_second_procurement_link_is_not_primary(with_observer):
+    """A procurement link counts even when it is itself non-primary (created so on purpose)."""
+    if with_observer:
+        product_link_service.upsert_for_push("proc-sku", SourceFactory(kind=SourceKind.ENRICHMENT.value))
+    first = product_link_service.upsert_for_push("proc-sku", SourceFactory())
+
+    second = product_link_service.upsert_for_push("proc-sku", SourceFactory(), set_primary_if_first=True)
+
+    assert first.is_primary is False
+    assert second.is_primary is False
+
+
+@pytest.mark.parametrize("with_observer", [False, True])
+def test_upsert_for_push_without_flag_never_sets_primary(with_observer):
+    if with_observer:
+        product_link_service.upsert_for_push("noflag-sku", SourceFactory(kind=SourceKind.ENRICHMENT.value))
+
+    product_link_service.upsert_for_push("noflag-sku", SourceFactory())
+
+    assert not SourceProductLink.objects.filter(real_product_sku="noflag-sku", is_primary=True).exists()
+
+
+def test_upsert_for_push_keeps_one_primary_when_observer_link_already_primary():
+    """A primary link whose source was later re-kinded still holds the one-primary-per-sku slot."""
+    source = SourceFactory()
+    held = product_link_service.upsert_for_push("rekind-sku", source, set_primary_if_first=True)
+    source.kind = SourceKind.ENRICHMENT.value
+    source.save()
+
+    link = product_link_service.upsert_for_push("rekind-sku", SourceFactory(), set_primary_if_first=True)
+
+    assert link.is_primary is False
+    assert list(
+        SourceProductLink.objects.filter(real_product_sku="rekind-sku", is_primary=True).values_list("pk", flat=True)
+    ) == [held.pk]
 
 
 def test_set_primary_unsets_others_for_same_sku():
