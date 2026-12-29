@@ -243,6 +243,23 @@ _td_push_guard "${1:-origin}" || exit 1
 unset -f _td_push_guard _td_email_exempt
 
 # ---------------------------------------------------------------------------
+# ONLY TEXT: THE SECRET SEARCH AND THE TRUNK STAY, NOTHING ELSE IS WAITED FOR.
+#
+# Patryk, 2026-12-28: "prose should always skip merge gate". One text line of a run's log waited for a
+# contract check, a count of old branches and five more guards on a loaded machine, and a live step missed
+# its hour. Decided here from the pushed files, by the one definition in bin/gate_prose.py: one code file,
+# or one text a check reads as settings, and everything below runs as before. No variable turns it on, and
+# an answer that cannot be had means NOT prose. It stands BEHIND the secret search and the trunk guard; the
+# prose route below still sends text for the trunk through the queue.
+_PP_ONLY_TEXT=0
+_pp_text="$(_policy_bin prose-only-push.py)"
+if [ -f "$_pp_text" ] && command -v python3 >/dev/null 2>&1 \
+   && python3 "$_pp_text" --session-prose --repo "$REPO_ROOT" </dev/null >/dev/null 2>&1; then
+  _PP_ONLY_TEXT=1
+fi
+unset _pp_text
+
+# ---------------------------------------------------------------------------
 # A REPO'S OWN DEVIATIONS — DECLARED, NOT FORKED.
 #
 # This body is shared: repos that carry `.githooks/pre-push` as a shim all run THIS file,
@@ -306,7 +323,7 @@ _pp_accumulation_ceiling() {
 	[ "${CLAUDE_ACCUMULATION_CEILING:-1}" = "1" ] || return 0
 	python3 "$_acg" --push --repo "$REPO_ROOT" </dev/null || return 1
 }
-if ! _pp_accumulation_ceiling; then
+if [ "$_PP_ONLY_TEXT" != "1" ] && ! _pp_accumulation_ceiling; then
 	exit 1
 fi
 
@@ -361,6 +378,11 @@ except Exception:
   [ "$_rc" != "1" ]
 }
 _pp_prose_route || exit 1
+
+if [ "$_PP_ONLY_TEXT" = "1" ]; then
+  printf 'pre-push: only text in this push (bin/gate_prose.py): searched for secrets, no other check is waited for\n'
+  exit 0
+fi
 
 # Suite validation is deferred to merge-queue enqueue; pushes never prime it.
 
